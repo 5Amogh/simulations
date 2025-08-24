@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Black Hole — WebGL 3D Ray‑Tracing + Dual‑Pass Bloom</title>
+  <style>
+    :root{
+      --ui-bg: rgba(10,12,16,0.55);
+      --ui-border: rgba(255,255,255,0.14);
+      --text: #e9eef5;
+      --accent: #8ab4ff;
+    }
+    html,body{height:100%;margin:0;background:#06080c;color:var(--text);font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial;}
+    canvas{position:fixed;inset:0;display:block;background:radial-gradient(ellipse at center, #070a0f 0%, #04060a 60%, #000 100%);}  
+    .panel{position:fixed;top:14px;left:14px;backdrop-filter: blur(10px);-webkit-backdrop-filter: blur(10px);background:var(--ui-bg);border:1px solid var(--ui-border);border-radius:14px;padding:14px;box-shadow:0 8px 28px rgba(0,0,0,0.45);max-width:460px}
+    .row{display:grid;grid-template-columns: 1fr auto;gap:10px;align-items:center;margin:8px 0}
+    .row label{font-size:12px;opacity:.9}
+    .row input[type="range"], .row select{width:260px}
+    .title{font-weight:700;letter-spacing:.3px;margin-bottom:4px}
+    .sub{font-size:12px;opacity:.8;margin-top:2px}
+    .footer{font-size:11px;opacity:.65;margin-top:8px}
+    .btn{cursor:pointer;user-select:none;border-radius:10px;border:1px solid var(--ui-border);padding:6px 10px;background:rgba(255,255,255,0.03);color:var(--text)}
+    .stack{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .kbd{font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;font-size:11px;background:rgba(255,255,255,0.05);padding:2px 6px;border-radius:6px;border:1px solid var(--ui-border)}
+  </style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="panel" role="group" aria-label="Controls">
+  <div class="title">🌀 Black Hole — 3D Ray‑Tracing + Cinema Bloom</div>
+  <div class="sub">Drag = yaw/pitch, Scroll = zoom, Double‑click = reset. <span class="kbd">P</span> = pause, <span class="kbd">S</span> = screenshot, <span class="kbd">O</span> = auto‑orbit.</div>
+
+  <div class="row"><label>Preset</label>
+    <select id="preset">
+      <option value="m87">M87‑ish</option>
+      <option value="sgrA">Sgr A*‑ish</option>
+      <option value="thin">Thin disk</option>
+      <option value="thicc">Thick/bright disk</option>
+      <option value="chaos">Chaos mode</option>
+    </select>
+  </div>
+
+  <div class="row"><label>Mass / size</label><input id="mass" type="range" min="0.5" max="4.0" step="0.01" value="1.8"></div>
+  <div class="row"><label>Spin</label><input id="spin" type="range" min="0.0" max="0.99" step="0.01" value="0.7"></div>
+  <div class="row"><label>Disk tilt</label><input id="tilt" type="range" min="0" max="89" step="1" value="35"></div>
+  <div class="row"><label>Disk radius</label><input id="diskR" type="range" min="2.0" max="12" step="0.1" value="6.5"></div>
+  <div class="row"><label>Disk thickness</label><input id="diskT" type="range" min="0.01" max="0.6" step="0.01" value="0.18"></div>
+  <div class="row"><label>FOV</label><input id="fov" type="range" min="25" max="90" step="1" value="55"></div>
+  <div class="row"><label>Steps</label><input id="steps" type="range" min="64" max="320" step="1" value="160"></div>
+  <div class="row"><label>Step size</label><input id="stepSize" type="range" min="0.002" max="0.05" step="0.001" value="0.012"></div>
+
+  <div class="row"><label>Bloom strength</label><input id="bloom" type="range" min="0.0" max="2.0" step="0.01" value="1.0"></div>
+  <div class="row"><label>Bloom threshold</label><input id="bloomThresh" type="range" min="0.0" max="2.0" step="0.01" value="1.0"></div>
+  <div class="row"><label>Bloom radius (σ)</label><input id="bloomSigma" type="range" min="0.5" max="6.0" step="0.1" value="2.5"></div>
+
+  <div class="row"><label>Exposure</label><input id="exposure" type="range" min="0.6" max="2.2" step="0.01" value="1.2"></div>
+  <div class="row"><label>Core glow</label><input id="core" type="range" min="0.0" max="2.0" step="0.01" value="0.6"></div>
+  <div class="row"><label>Absorption</label><input id="absorb" type="range" min="0.0" max="2.0" step="0.01" value="0.8"></div>
+  <div class="row"><label>Resolution scale</label><input id="scale" type="range" min="0.5" max="2.0" step="0.01" value="1.0"></div>
+
+  <div class="stack">
+    <button id="randomize" class="btn">Randomize</button>
+    <button id="pause" class="btn" aria-pressed="false">Pause</button>
+    <button id="orbit" class="btn" aria-pressed="false">Auto‑orbit</button>
+    <button id="screenshot" class="btn">Screenshot</button>
+    <button id="savehtml" class="btn">Save .html</button>
+  </div>
+
+  <div class="row"><label>Hard silhouette</label><div class="toggle"><input id="hardSil" type="checkbox"><span style="font-size:12px">Fully opaque core</span></div></div>
+
+  <div class="footer">
+    Dual‑pass Gaussian bloom: scene → threshold → horizontal blur → vertical blur → composite + tone map.
+  </div>
+</div>
+
+<!-- Snapshot: Stable 3D Ray‑Tracing + Dual‑Pass Bloom (working build) -->
+
+<script>
+(function(){
+  // --- WebGL setup ---
+  const canvas = document.getElementById('gl');
+  let gl = canvas.getContext('webgl', {antialias:false, preserveDrawingBuffer:true});
+  if(!gl){ alert('WebGL not supported'); return; }
+
+  let DPR = Math.min(2, window.devicePixelRatio || 1);
+  let state = {
+    time: 0,
+    paused: false,
+    zoom: 1,
+    yaw: 0.2,
+    pitch: 0.3,
+    roll: 0.0,
+    tilt: 35 * Math.PI/180,
+    mass: 1.8,
+    spin: 0.7,
+    diskR: 6.5,
+    diskT: 0.18,
+    exposure: 1.2,
+    bloom: 1.0,
+    bloomThresh: 1.0,
+    bloomSigma: 2.5,
+    scale: 1.0,
+    fov: 55 * Math.PI/180,
+    steps: 160,
+    stepSize: 0.012,
+    orbit: false,
+    hardSil: false,
+    core: 0.6,
+    absorb: 0.8,
+  };
+
+  function makeTex(w,h){
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return {tex, fbo, w, h};
+  }
+
+  let sceneRT, brightRT, blurH, blurV;
+
+  function resize(){
+    const W = Math.floor(window.innerWidth);
+    const H = Math.floor(window.innerHeight);
+    const scale = state.scale;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    canvas.width = Math.floor(W * DPR * scale);
+    canvas.height = Math.floor(H * DPR * scale);
+    gl.viewport(0,0, canvas.width, canvas.height);
+
+    // Rebuild render targets
+    sceneRT = makeTex(canvas.width, canvas.height);
+    // Bloom operates at half-res for speed
+    const bw = Math.max(1, (canvas.width>>1));
+    const bh = Math.max(1, (canvas.height>>1));
+    brightRT = makeTex(bw, bh);
+    blurH = makeTex(bw, bh);
+    blurV = makeTex(bw, bh);
+  }
+  window.addEventListener('resize', resize, {passive:true});
+
+  // --- Shaders ---
+  const vert = `
+    attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv=a_pos*0.5+0.5; gl_Position=vec4(a_pos,0.0,1.0);} 
+  `;
+
+  // 1) Scene shader: 3D ray tracing, outputs LINEAR color (no tone map, no bloom, no vignette)
+  const sceneFrag = `
+  precision highp float; varying vec2 v_uv; uniform vec2 u_res; uniform float u_time; 
+  uniform float u_yaw,u_pitch,u_roll,u_zoom,u_fov; 
+  uniform float u_mass,u_spin,u_tilt,u_diskR,u_diskT; 
+  uniform float u_steps,u_stepSize; 
+  uniform float u_core; // corona intensity
+  uniform float u_absorb; // extinction coefficient
+  // helpers
+  float hash11(float p){ return fract(sin(p*127.1)*43758.5453123); }
+  float hash21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453123); }
+  mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
+  vec3 starsDir(vec3 dir){ vec2 p = normalize(dir.xz); float bands = abs(dir.y); vec2 uv = p*0.5 + 0.5 + bands*0.05*vec2(dir.x, dir.z); uv *= 240.0; vec2 i=floor(uv), f=fract(uv); vec3 col=vec3(0.0); for(int y=-1;y<=1;y++){ for(int x=-1;x<=1;x++){ vec2 g=vec2(float(x),float(y)); vec2 cell=i+g; float r=hash21(cell); vec2 s=cell+vec2(hash11(r+0.13), hash11(r+8.7)); float d=length(s-(i+f)); float m=smoothstep(0.16,0.0,d); float tw=0.6+0.4*sin(r*6.283+u_time*0.05); vec3 tint=mix(vec3(1.0,0.85,0.7), vec3(0.7,0.85,1.0), hash11(r+2.1)); col += tint*m*tw; } } return col*0.8; }
+  void cameraBasis(out vec3 ro, out vec3 fw, out vec3 rt, out vec3 up){ float yaw=u_yaw, pitch=u_pitch, roll=u_roll; fw = normalize(vec3(cos(pitch)*sin(yaw), sin(pitch), -cos(pitch)*cos(yaw))); rt = normalize(vec3(cos(yaw), 0.0, sin(yaw))); up = normalize(cross(rt, fw)); mat2 R = rot(roll); vec2 up2 = R*vec2(up.x, up.y); up = normalize(vec3(up2.x, up2.y, up.z)); vec2 rt2 = R*vec2(rt.x, rt.y); rt = normalize(vec3(rt2.x, rt2.y, rt.z)); float camDist = 5.0 / u_zoom; ro = -fw * camDist; }
+  void diskFrame(out vec3 n, out vec3 u, out vec3 v){ n = normalize(vec3(0.0, cos(u_tilt), sin(u_tilt))); u = normalize(cross(vec3(0.0,0.0,1.0), n)); if(length(u)<0.01) u = vec3(1.0,0.0,0.0); v = normalize(cross(n,u)); }
+
+  // Volumetric emissive+absorbing medium
+  vec3 shadeStep(vec3 p, vec3 rd, vec3 n, vec3 du, vec3 dv, float rs){
+    // Disk density: Gaussian around plane (true volume), with radial window
+    float d = dot(p, n);
+    float vert = exp(-pow(abs(d)/(u_diskT+1e-4), 2.0));
+    vec3 pp = p - d*n; float x = dot(pp, du), y = dot(pp, dv); float r = length(vec2(x,y));
+    float rInner = mix(1.6, 0.9, u_spin) * (0.9 + 0.25*u_mass);
+    float rOuter = max(rInner + 0.6, u_diskR);
+    float ringIn = smoothstep(rInner+0.05, rInner, r);
+    float ringOut = 1.0 - smoothstep(rOuter-0.6, rOuter, r);
+    float ring = ringIn * ringOut;
+
+    // Tangential Doppler-ish beaming
+    vec2 t2 = vec2(-y, x); vec3 tan = normalize(t2.x*du + t2.y*dv);
+    float beta = mix(0.15, 0.6, clamp((rOuter-r)/(rOuter-rInner+1e-3),0.0,1.0));
+    float view = dot(tan, -rd);
+    float doppler = pow(1.0 - beta*view, -3.0);
+    float heat = clamp((rOuter - r) / (rOuter - rInner + 1e-3), 0.0, 1.0);
+    vec3 diskColor = mix(vec3(0.95,0.62,0.28), vec3(1.0,0.86,0.65), 0.3 + 0.7*heat);
+    float diskI = vert * ring * (0.35 + 0.75*heat) * doppler;
+
+    // Spherical corona peaking near photon sphere (~1.5 rs)
+    float rWorld = length(p);
+    float r0 = 1.5*rs; float sig = 0.6*rs;
+    float coronaD = u_core * exp(-0.5*pow((rWorld - r0)/max(1e-4,sig), 2.0));
+    vec3 coronaColor = mix(vec3(1.0,0.9,0.75), vec3(1.0,0.8,0.6), clamp((rWorld-rs)/(r0-rs+1e-4),0.0,1.0));
+
+    return diskColor*diskI + coronaColor*coronaD;
+  }
+
+  void main(){
+    // Camera setup
+    vec3 ro, fw, rt, up; cameraBasis(ro, fw, rt, up);
+    float ar = u_res.x/u_res.y;
+    vec2 uv = v_uv*2.0-1.0; uv.x *= ar;
+    float f = tan(u_fov*0.5);
+    vec3 rd = normalize(fw + uv.x*f*rt + uv.y*f*up);
+
+    // Disk frame
+    vec3 dn, du, dv; diskFrame(dn, du, dv);
+
+    // Integrate
+    float steps = u_steps; float dt = u_stepSize;
+    float rs = 0.35 + 0.3*u_mass; // event horizon proxy
+    vec3 p = ro; vec3 col = vec3(0.0);
+    float captured = 0.0; float T = 1.0; // transmittance
+
+    for(int i=0;i<700;i++){
+      if(float(i)>=steps) break;
+      float r = length(p) + 1e-6;
+      if(r < rs*0.95){ captured = 1.0; col = vec3(0.0); break; }
+
+      // Volumetric shading + Beer-Lambert absorption
+      vec3 emis = shadeStep(p, rd, dn, du, dv, rs);
+      col += emis * dt * 3.0 * T;
+      float density = length(emis); // cheap proxy for extinction
+      T *= exp(-u_absorb * density * dt * 3.0);
+
+      // Curved geodesic-ish update
+      vec3 rhat = p / r; float k = 0.18 * u_mass; rd += (-k * rhat / (r*r + 0.2)) * dt; float swirl = 0.12 * u_spin / (1.0 + 4.0*r); rd += swirl * cross(dn, rd) * dt; rd = normalize(rd);
+
+      // Adaptive step: smaller near horizon
+      float adapt = mix(0.4, 1.0, smoothstep(rs*1.2, rs*6.0, r));
+      p += rd * dt * 6.0 * adapt;
+      if(r>24.0 && dot(p, rd)>0.0) break;
+    }
+
+    // Background stars attenuated by T only if not captured
+    if(captured < 0.5){ col += starsDir(rd) * 0.8 * T; }
+
+    // Photon ring cue only if not captured (edge brightening)
+    if(captured < 0.5){ float g = pow(1.0 - abs(dot(rd, normalize(p + 1e-3))), 6.0); col += vec3(1.2,0.95,0.7) * g * (0.35 + 0.6*u_spin) * T; }
+
+    // Alpha channel encodes visibility (1 = visible, 0 = captured)
+    gl_FragColor = vec4(col, 1.0 - captured);
+  }
+  `;
+
+  // 2) Threshold shader (bright pass)
+  const threshFrag = `
+  precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; uniform float u_thresh; uniform vec2 u_res; uniform float u_hard;
+  void main(){
+    vec4 s = texture2D(u_tex, v_uv);
+    float vis = (u_hard > 0.5) ? s.a : 1.0; // only gate if hard mode
+    vec3 c = s.rgb * vis;
+    float m = max(max(c.r,c.g), c.b);
+    float w = smoothstep(u_thresh, u_thresh+0.2, m);
+    gl_FragColor = vec4(c*w, 1.0);
+  }
+  `;
+
+  // 3) Gaussian blur (separable): 9 taps computed from sigma
+  const blurFrag = `
+  precision mediump float; varying vec2 v_uv; uniform sampler2D u_tex; uniform vec2 u_texel; uniform vec2 u_dir; uniform float u_sigma; 
+  float gauss(float x, float s){ return exp(-0.5*x*x/(s*s)); }
+  void main(){
+    vec2 off = u_dir * u_texel;
+    float s = max(0.001, u_sigma);
+    float w0 = gauss(0.0, s);
+    float w1 = gauss(1.0, s);
+    float w2 = gauss(2.0, s);
+    float w3 = gauss(3.0, s);
+    float w4 = gauss(4.0, s);
+    float norm = w0 + 2.0*(w1+w2+w3+w4);
+    vec3 c = texture2D(u_tex, v_uv).rgb * w0;
+    c += texture2D(u_tex, v_uv + off*1.0).rgb * w1;
+    c += texture2D(u_tex, v_uv - off*1.0).rgb * w1;
+    c += texture2D(u_tex, v_uv + off*2.0).rgb * w2;
+    c += texture2D(u_tex, v_uv - off*2.0).rgb * w2;
+    c += texture2D(u_tex, v_uv + off*3.0).rgb * w3;
+    c += texture2D(u_tex, v_uv - off*3.0).rgb * w3;
+    c += texture2D(u_tex, v_uv + off*4.0).rgb * w4;
+    c += texture2D(u_tex, v_uv - off*4.0).rgb * w4;
+    gl_FragColor = vec4(c / norm, 1.0);
+  }
+  `;
+
+  // 4) Composite shader: scene + bloom, then tone map + vignette
+  const compFrag = `
+  precision mediump float; varying vec2 v_uv; uniform sampler2D u_scene; uniform sampler2D u_bloom; uniform vec2 u_res; uniform float u_exposure; uniform float u_bloomStrength; uniform float u_hard;
+  vec3 tonemap(vec3 c){ c*=u_exposure; return c/(1.0+c); }
+  void main(){
+    vec4 s = texture2D(u_scene, v_uv);
+    float vis = (u_hard > 0.5) ? s.a : 1.0;
+    vec3 scene = s.rgb * vis;
+    vec3 blo = texture2D(u_bloom, v_uv).rgb * u_bloomStrength * vis;
+    vec3 col = scene + blo;
+    // vignette (kept subtle)
+    gl_FragColor = vec4(tonemap(col), 1.0);
+  }
+  `;
+
+  function compile(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)){ console.error(gl.getShaderInfoLog(s)); } return s; }
+  function program(vs, fs){ const p = gl.createProgram(); gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if(!gl.getProgramParameter(p, gl.LINK_STATUS)){ console.error(gl.getProgramInfoLog(p)); } return p; }
+
+  const sceneProg = program(vert, sceneFrag);
+  const threshProg = program(vert, threshFrag);
+  const blurProg = program(vert, blurFrag);
+  const compProg = program(vert, compFrag);
+
+  // Fullscreen triangle
+  const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  function bindQuad(prog){ const loc = gl.getAttribLocation(prog, 'a_pos'); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0); }
+
+  // Uniform get helpers
+  function U(prog, name){ return gl.getUniformLocation(prog, name); }
+
+  // Scene uniforms
+  const Us = {
+    res: U(sceneProg,'u_res'), time: U(sceneProg,'u_time'), yaw: U(sceneProg,'u_yaw'), pitch: U(sceneProg,'u_pitch'), roll: U(sceneProg,'u_roll'), zoom: U(sceneProg,'u_zoom'), fov: U(sceneProg,'u_fov'), mass: U(sceneProg,'u_mass'), spin: U(sceneProg,'u_spin'), tilt: U(sceneProg,'u_tilt'), diskR: U(sceneProg,'u_diskR'), diskT: U(sceneProg,'u_diskT'), steps: U(sceneProg,'u_steps'), stepSize: U(sceneProg,'u_stepSize'), core: U(sceneProg,'u_core'), absorb: U(sceneProg,'u_absorb')
+  };
+  const Ut = { tex: U(threshProg,'u_tex'), thresh: U(threshProg,'u_thresh'), res: U(threshProg,'u_res'), hard: U(threshProg,'u_hard') };
+  const Ub = { tex: U(blurProg,'u_tex'), texel: U(blurProg,'u_texel'), dir: U(blurProg,'u_dir'), sigma: U(blurProg,'u_sigma') };
+  const Uc = { scene: U(compProg,'u_scene'), bloom: U(compProg,'u_bloom'), res: U(compProg,'u_res'), exposure: U(compProg,'u_exposure'), strength: U(compProg,'u_bloomStrength'), hard: U(compProg,'u_hard') };
+
+  // --- UI wiring ---
+  const el = (id)=>document.getElementById(id);
+  const ui = {
+    preset: el('preset'),
+    mass: el('mass'), spin: el('spin'), tilt: el('tilt'), diskR: el('diskR'), diskT: el('diskT'), exposure: el('exposure'), bloom: el('bloom'), bloomThresh: el('bloomThresh'), bloomSigma: el('bloomSigma'), scale: el('scale'), fov: el('fov'), steps: el('steps'), stepSize: el('stepSize'),
+    randomize: el('randomize'), pause: el('pause'), orbit: el('orbit'), screenshot: el('screenshot'), savehtml: el('savehtml'), hardSil: el('hardSil'), core: el('core'), absorb: el('absorb')
+  };
+
+  function applyPreset(name){
+    if(name==='m87'){
+      ui.mass.value='2.2'; ui.spin.value='0.88'; ui.tilt.value='25'; ui.diskR.value='8.5'; ui.diskT.value='0.12'; ui.exposure.value='1.05'; ui.bloom.value='1.1'; ui.bloomThresh.value='1.0'; ui.bloomSigma.value='2.8'; ui.fov.value='50';
+    }else if(name==='sgrA'){
+      ui.mass.value='1.4'; ui.spin.value='0.6'; ui.tilt.value='50'; ui.diskR.value='5.0'; ui.diskT.value='0.22'; ui.exposure.value='1.2'; ui.bloom.value='0.9'; ui.bloomThresh.value='1.1'; ui.bloomSigma.value='2.2'; ui.fov.value='60';
+    }else if(name==='thin'){
+      ui.mass.value='1.2'; ui.spin.value='0.7'; ui.tilt.value='35'; ui.diskR.value='10.0'; ui.diskT.value='0.06'; ui.exposure.value='1.15'; ui.bloom.value='0.8'; ui.bloomThresh.value='0.9'; ui.bloomSigma.value='2.0'; ui.fov.value='55';
+    }else if(name==='thicc'){
+      ui.mass.value='2.0'; ui.spin.value='0.5'; ui.tilt.value='62'; ui.diskR.value='5.5'; ui.diskT.value='0.35'; ui.exposure.value='1.35'; ui.bloom.value='1.4'; ui.bloomThresh.value='0.95'; ui.bloomSigma.value='3.2'; ui.fov.value='45';
+    }else if(name==='chaos'){
+      ui.mass.value=(Math.random()*3+0.5).toFixed(2);
+      ui.spin.value=(Math.random()*0.99).toFixed(2);
+      ui.tilt.value=Math.floor(Math.random()*80+5);
+      ui.diskR.value=(Math.random()*9+2).toFixed(1);
+      ui.diskT.value=(Math.random()*0.5+0.04).toFixed(2);
+      ui.exposure.value=(Math.random()*1.0+0.8).toFixed(2);
+      ui.bloom.value=(Math.random()*2.0).toFixed(2);
+      ui.bloomThresh.value=(Math.random()*1.4+0.6).toFixed(2);
+      ui.bloomSigma.value=(Math.random()*4.5+0.5).toFixed(1);
+      ui.fov.value=Math.floor(Math.random()*50+30);
+    }
+    syncFromInputs();
+  }
+
+  function syncFromInputs(){
+    state.mass = parseFloat(ui.mass.value);
+    state.spin = parseFloat(ui.spin.value);
+    state.tilt = parseFloat(ui.tilt.value) * Math.PI/180;
+    state.diskR = parseFloat(ui.diskR.value);
+    state.diskT = parseFloat(ui.diskT.value);
+    state.exposure = parseFloat(ui.exposure.value);
+    state.bloom = parseFloat(ui.bloom.value);
+    state.bloomThresh = parseFloat(ui.bloomThresh.value);
+    state.bloomSigma = parseFloat(ui.bloomSigma.value);
+    state.fov = parseFloat(ui.fov.value) * Math.PI/180;
+    state.steps = parseFloat(ui.steps.value);
+    state.stepSize = parseFloat(ui.stepSize.value);
+    const newScale = parseFloat(ui.scale.value);
+    if(Math.abs(newScale - state.scale) > 0.001){ state.scale = newScale; resize(); }
+  }
+
+  ui.preset.addEventListener('change', ()=>applyPreset(ui.preset.value));
+  ['mass','spin','tilt','diskR','diskT','exposure','bloom','bloomThresh','bloomSigma','scale','fov','steps','stepSize','core','absorb'].forEach(id=>{
+    ui[id].addEventListener('input', syncFromInputs, {passive:true});
+  });
+
+  ui.randomize.addEventListener('click', ()=>applyPreset('chaos'));
+  ui.pause.addEventListener('click', ()=>{ state.paused=!state.paused; ui.pause.textContent = state.paused? 'Resume':'Pause'; ui.pause.setAttribute('aria-pressed', String(state.paused)); });
+  ui.orbit.addEventListener('click', ()=>{ state.orbit=!state.orbit; ui.orbit.textContent = state.orbit? 'Stop orbit':'Auto‑orbit'; ui.orbit.setAttribute('aria-pressed', String(state.orbit));});
+  ui.screenshot.addEventListener('click', savePNG);
+  ui.savehtml.addEventListener('click', ()=>{ const blob = new Blob([document.documentElement.outerHTML], {type:'text/html'}); const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='blackhole_raytracing_bloom.html'; a.click(); setTimeout(()=>URL.revokeObjectURL(url), 1000); });
+  ui.hardSil.addEventListener('change', ()=>{ state.hardSil = ui.hardSil.checked; });
+  ui.core.addEventListener('input', ()=>{ state.core = parseFloat(ui.core.value); });
+  ui.absorb.addEventListener('input', ()=>{ state.absorb = parseFloat(ui.absorb.value); });
+
+  // Pointer controls
+  let dragging=false, lastX=0, lastY=0, startYaw=state.yaw, startPitch=state.pitch;
+  canvas.addEventListener('pointerdown', (e)=>{ dragging=true; lastX=e.clientX; lastY=e.clientY; startYaw=state.yaw; startPitch=state.pitch; canvas.setPointerCapture(e.pointerId);});
+  window.addEventListener('pointermove', (e)=>{ if(!dragging) return; const dx=e.clientX-lastX, dy=e.clientY-lastY; state.yaw = startYaw + dx*0.006; state.pitch = Math.max(-1.4, Math.min(1.4, startPitch + dy*0.006)); });
+  window.addEventListener('pointerup', (e)=>{ dragging=false; canvas.releasePointerCapture && canvas.releasePointerCapture(e.pointerId); });
+  canvas.addEventListener('dblclick', ()=>{ state.zoom=1; state.yaw=0.2; state.pitch=0.3; state.roll=0.0; state.tilt=35*Math.PI/180; });
+  canvas.addEventListener('wheel', (e)=>{ e.preventDefault(); state.zoom *= (e.deltaY>0? 0.92:1.08); state.zoom = Math.max(0.6, Math.min(2.5, state.zoom)); }, {passive:false});
+
+  // Keyboard
+  window.addEventListener('keydown', (e)=>{
+    if(e.key==='p' || e.key==='P'){ state.paused=!state.paused; ui.pause.textContent = state.paused? 'Resume':'Pause'; }
+    if(e.key==='s' || e.key==='S'){ savePNG(); }
+    if(e.key==='o' || e.key==='O'){ state.orbit=!state.orbit; ui.orbit.textContent = state.orbit? 'Stop orbit':'Auto‑orbit'; }
+    if(e.key==='['){ state.steps = Math.max(64, state.steps-8); ui.steps.value = String(state.steps); }
+    if(e.key===']'){ state.steps = Math.min(320, state.steps+8); ui.steps.value = String(state.steps); }
+  });
+
+  function savePNG(){
+    const url = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url; a.download = 'blackhole_3d_bloom.png'; a.click();
+  }
+
+  // --- Render passes ---
+  function drawScene(){
+    gl.useProgram(sceneProg); bindQuad(sceneProg);
+    gl.uniform2f(Us.res, canvas.width, canvas.height);
+    gl.uniform1f(Us.time, state.time);
+    gl.uniform1f(Us.yaw, state.yaw); gl.uniform1f(Us.pitch, state.pitch); gl.uniform1f(Us.roll, state.roll);
+    gl.uniform1f(Us.zoom, state.zoom); gl.uniform1f(Us.fov, state.fov);
+    gl.uniform1f(Us.mass, state.mass); gl.uniform1f(Us.spin, state.spin); gl.uniform1f(Us.tilt, state.tilt);
+    gl.uniform1f(Us.diskR, state.diskR); gl.uniform1f(Us.diskT, state.diskT);
+    gl.uniform1f(Us.steps, state.steps); gl.uniform1f(Us.stepSize, state.stepSize);
+    gl.uniform1f(Us.core, state.core);
+    gl.uniform1f(Us.absorb, state.absorb);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function bindTexToUnit(tex, unit){ gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); }
+
+  function brightPass(){
+    gl.useProgram(threshProg); bindQuad(threshProg);
+    gl.uniform1i(Ut.tex, 0); bindTexToUnit(sceneRT.tex, 0);
+    gl.uniform1f(Ut.thresh, state.bloomThresh);
+    gl.uniform2f(Ut.res, brightRT.w, brightRT.h);
+    gl.uniform1f(Ut.hard, state.hardSil?1.0:0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function blurPass(inputTex, dir){
+    gl.useProgram(blurProg); bindQuad(blurProg);
+    gl.uniform1i(Ub.tex, 0); bindTexToUnit(inputTex, 0);
+    gl.uniform2f(Ub.texel, 1.0/brightRT.w, 1.0/brightRT.h);
+    gl.uniform2f(Ub.dir, dir[0], dir[1]);
+    gl.uniform1f(Ub.sigma, state.bloomSigma);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function composite(){
+    gl.useProgram(compProg); bindQuad(compProg);
+    gl.uniform2f(Uc.res, canvas.width, canvas.height);
+    gl.uniform1f(Uc.exposure, state.exposure);
+    gl.uniform1f(Uc.strength, state.bloom);
+    gl.uniform1f(Uc.hard, state.hardSil?1.0:0.0);
+    gl.uniform1i(Uc.scene, 0); bindTexToUnit(sceneRT.tex, 0);
+    gl.uniform1i(Uc.bloom, 1); bindTexToUnit(blurV.tex, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  let last = performance.now();
+  function frame(now){
+    const dt = Math.min(0.05, (now-last)/1000); last = now;
+    if(!state.paused){ state.time += dt; if(state.orbit) state.yaw += dt*0.15; }
+
+    // 1) Scene → sceneRT
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneRT.fbo);
+    gl.viewport(0,0, sceneRT.w, sceneRT.h);
+    drawScene();
+
+    // 2) Bright pass → brightRT
+    gl.bindFramebuffer(gl.FRAMEBUFFER, brightRT.fbo);
+    gl.viewport(0,0, brightRT.w, brightRT.h);
+    brightPass();
+
+    // 3) Blur H → blurH
+    gl.bindFramebuffer(gl.FRAMEBUFFER, blurH.fbo);
+    gl.viewport(0,0, blurH.w, blurH.h);
+    blurPass(brightRT.tex, [1,0]);
+
+    // 4) Blur V → blurV
+    gl.bindFramebuffer(gl.FRAMEBUFFER, blurV.fbo);
+    gl.viewport(0,0, blurV.w, blurV.h);
+    blurPass(blurH.tex, [0,1]);
+
+    // 5) Composite to screen
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0,0, canvas.width, canvas.height);
+    composite();
+
+    requestAnimationFrame(frame);
+  }
+
+  // Init
+  resize();
+  function initialSync(){
+    // trigger reads from UI values
+    const evt = new Event('input'); Object.values(ui).forEach(e=>{ if(e && e.tagName==='INPUT') e.dispatchEvent(evt); });
+  }
+  initialSync();
+  applyPreset('m87');
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
